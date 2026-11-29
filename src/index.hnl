@@ -9,44 +9,39 @@
 --- `ev` = {name, attributes}, `log` = {level, message, attributes},
 --- `metric` = {name, value, kind?, attributes?} (the whole record rides
 --- along as the backend's options object).
-cap "otlp.configure"
-cap "otlp.start_span"
-cap "otlp.end_span"
-cap "otlp.set_attribute"
-cap "otlp.add_event"
-cap "otlp.record_log"
-cap "otlp.record_metric"
-cap "otlp.flush"
-cap "otlp.shutdown"
-op "otlp.configure" : Value ~> Value
-  guarantee: True
-op "otlp.start_span" : (Value * String) ~> Value
-  guarantee: True
-op "otlp.end_span" : Value ~> Value
-  guarantee: True
-op "otlp.set_attribute" : (Value * Value) ~> Value
-  guarantee: True
-op "otlp.add_event" : (Value * Value) ~> Value
-  guarantee: True
-op "otlp.record_log" : (Value * Value) ~> Value
-  guarantee: True
-op "otlp.record_metric" : (Value * Value) ~> Value
-  guarantee: True
-op "otlp.flush" : Value ~> Value
-  guarantee: True
-op "otlp.shutdown" : Value ~> Value
-  guarantee: True
+---
+--- P-015: the cap/op/guarantee decls are now canonical `export name: Sig
+--- := impl` declarations — the signatures ride the exports and the
+--- canonical checker verifies each body against its sig. Payload field
+--- reads go through `obj.entries` + `lookup` because the canonical
+--- checker cannot type dynamic record-field access on an open record.
 
 from "otlp_c" import * as otlp_c
+from "obj" import * as obj
 
-do {
-  { configure: (url) ~> { otlp_c.configure({endpoint: url}); {endpoint: url} },
-    start_span: (conn, name) ~> otlp_c.start_span(name),
-    end_span: (span) ~> otlp_c.end_span(span),
-    set_attribute: (span, kv) ~> otlp_c.set_attribute(span, kv.key, kv.value),
-    add_event: (span, ev) ~> otlp_c.add_event(span, ev.name, ev.attributes),
-    record_log: (conn, log) ~> otlp_c.record_log(log.level, log.message, log.attributes),
-    record_metric: (conn, metric) ~> otlp_c.record_metric(metric.name, metric.value, metric),
-    flush: (conn) ~> otlp_c.flush(()),
-    shutdown: (conn) ~> otlp_c.shutdown(()) }
+lookup := (entries, k) ~> while { xs: entries, found: false, val: null } {
+  [xs, found, val] ~> match xs {
+    []: { out: if found { val } else { error.raise("otlp: payload missing field") } },
+    [e, ...t]: { state: { xs: t,
+                          found: if e[0] == k { true } else { found },
+                          val: if e[0] == k { e[1] } else { val } } }
+  }
 }
+
+export configure: Value ~> Value := (url) ~> { otlp_c.configure({endpoint: url}); {endpoint: url} }
+
+export start_span: (Value * String) ~> Value := (conn, name) ~> otlp_c.start_span(name)
+
+export end_span: Value ~> Value := (span) ~> otlp_c.end_span(span)
+
+export set_attribute: (Value * Value) ~> Value := (span, kv) ~> otlp_c.set_attribute(span, lookup(obj.entries(kv), "key"), lookup(obj.entries(kv), "value"))
+
+export add_event: (Value * Value) ~> Value := (span, ev) ~> otlp_c.add_event(span, lookup(obj.entries(ev), "name"), lookup(obj.entries(ev), "attributes"))
+
+export record_log: (Value * Value) ~> Value := (conn, log) ~> otlp_c.record_log(lookup(obj.entries(log), "level"), lookup(obj.entries(log), "message"), lookup(obj.entries(log), "attributes"))
+
+export record_metric: (Value * Value) ~> Value := (conn, metric) ~> otlp_c.record_metric(lookup(obj.entries(metric), "name"), lookup(obj.entries(metric), "value"), metric)
+
+export flush: Value ~> Value := (conn) ~> otlp_c.flush(null)
+
+export shutdown: Value ~> Value := (conn) ~> otlp_c.shutdown(null)
